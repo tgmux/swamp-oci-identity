@@ -12,6 +12,7 @@ import {
   findHomeRegion,
   type IdentityApi,
   sdkApi,
+  statusOf,
 } from "./oci.ts";
 
 /** Credential and location arguments, spread into each type's schema. */
@@ -112,6 +113,14 @@ export interface Ctx<G> {
 export interface Connection {
   api: IdentityApi;
   tenancyId: string;
+  /** Fingerprint of the API key that signs the calls, if one does. */
+  signedWith?: string;
+  /** Whether OCI lets the user sign with this key yet. */
+  accepts?(key: {
+    userId: string;
+    fingerprint: string;
+    privateKey: string;
+  }): Promise<boolean>;
 }
 
 /**
@@ -155,12 +164,58 @@ export async function connect(
     conn = {
       api: sdkApi(credentials, home, sig),
       tenancyId: credentials.tenancyId,
+      signedWith: fingerprintIn(await credentials.provider.getKeyId()),
+      accepts: async (key) => {
+        const own = await credentialsFrom({
+          ...key,
+          tenancyId: credentials.tenancyId,
+          region: home,
+        });
+        const api = sdkApi(own, home, sig);
+        try {
+          await api.getUser(key.userId);
+          return true;
+        } catch (e) {
+          // 401 is a signature OCI does not accept; a 404 is a denied call,
+          // from a user it has recognized.
+          if (statusOf(e) === 401) return false;
+          if (statusOf(e) === 404) return true;
+          throw e;
+        } finally {
+          api.close?.();
+        }
+      },
     };
   }
   const list = opened.get(context) ?? [];
   list.push(conn.api);
   opened.set(context, list);
   return conn;
+}
+
+/** The fingerprint in an API key's `<tenancy>/<user>/<fingerprint>` id. */
+export function fingerprintIn(keyId: string): string | undefined {
+  return /^[^/]+\/[^/]+\/((?:[0-9a-f]{2}:){15}[0-9a-f]{2})$/i.exec(keyId)?.[1]
+    .toLowerCase();
+}
+
+/**
+ * The state with the OCID last recorded for a resource that is gone. Other
+ * behaviors take the id from the stored data, and could not run their own
+ * delete once it was missing there.
+ */
+export async function keepId<
+  S extends { id?: string; name: string; tenancyId: string },
+>(
+  context: Pick<Ctx<unknown>, "readResource">,
+  instance: string,
+  state: S,
+): Promise<S> {
+  if (state.id !== undefined) return state;
+  const stored = await context.readResource?.(instance) as S | null;
+  const same = stored?.tenancyId === state.tenancyId &&
+    stored.name.toLowerCase() === state.name.toLowerCase();
+  return same && stored.id !== undefined ? { ...state, id: stored.id } : state;
 }
 
 /**

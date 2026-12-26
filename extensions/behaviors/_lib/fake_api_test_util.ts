@@ -37,6 +37,7 @@ type Stored<T> = T & { etag: string };
 export class FakeApi implements IdentityApi {
   readonly region = "us-chicago-1";
   readonly settleDelaysMs = [0, 0, 0];
+  readonly keyPollMs = 0;
   readonly users = new Map<string, Stored<User>>();
   readonly groups = new Map<string, Stored<Group>>();
   readonly policies = new Map<string, Stored<Policy>>();
@@ -110,6 +111,11 @@ export class FakeApi implements IdentityApi {
     return pickByName([...this.users.values()], name);
   }
   // deno-lint-ignore require-await
+  async listUserIds(tenancyId: string) {
+    this.tick("listUserIds", tenancyId);
+    return [...this.users.keys()];
+  }
+  // deno-lint-ignore require-await
   async getUser(id: string) {
     this.tick("getUser", id);
     const item = structuredClone(this.get(this.users, id));
@@ -155,6 +161,10 @@ export class FakeApi implements IdentityApi {
     this.match(this.get(this.users, id), ifMatch);
     if ([...this.memberships.values()].some((m) => m.userId === id)) {
       throw new FakeOciError(409, "IncorrectState", "user is in a group");
+    }
+    // As seen live: the user's ETag is held against its keys too.
+    if (ifMatch !== undefined && this.keys.get(id)?.length) {
+      throw new FakeOciError(400, "IdcsConversionError");
     }
     this.users.delete(id);
   }
@@ -301,13 +311,19 @@ export async function run(
   globalArgs: Record<string, unknown>,
   args: Record<string, unknown> = {},
   store: Store = new Map(),
+  connection: Partial<Connection> = {},
 ) {
   const b = behavior as Behavior;
   const t = createModelTestContext({
     globalArgs: b.globalArguments.parse(globalArgs) as Record<string, unknown>,
     methodName: method,
   });
-  const conn: Connection = { api, tenancyId: TENANCY };
+  const conn: Connection = {
+    api,
+    tenancyId: TENANCY,
+    accepts: () => Promise.resolve(true),
+    ...connection,
+  };
   const written: { spec: string; data: Record<string, unknown> }[] = [];
   const context = {
     ...t.context,
@@ -327,6 +343,8 @@ export async function run(
       >;
       store.set(name, parsed);
       written.push({ spec, data: parsed });
+      // Like swamp, which puts vault references into the object it is given.
+      if ("privateKey" in data) data.privateKey = "${{ vault.get(...) }}";
       return Promise.resolve({ name });
     },
   };

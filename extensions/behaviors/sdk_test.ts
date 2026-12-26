@@ -18,7 +18,7 @@ import {
   type IdentityApi,
   sdkApi,
 } from "./_lib/oci.ts";
-import { credentialArgsCheck } from "./_lib/common.ts";
+import { credentialArgsCheck, fingerprintIn } from "./_lib/common.ts";
 
 const TENANCY = "ocid1.tenancy.oc1..aaaatest";
 const USER = "ocid1.user.oc1..aaaatest";
@@ -238,4 +238,16 @@ Deno.test("the credential check wants a region with key arguments", async () => 
   assert(await pass({ ...key, homeRegion: "us-chicago-1" }));
   assert(!await pass({ tenancyId: "t" }));
   assert(await pass({ profile: "dodgy" }));
+});
+
+Deno.test("the signing key's fingerprint is read from the SDK's key id", async () => {
+  const { provider } = await credentialsFrom({
+    tenancyId: TENANCY,
+    userId: USER,
+    fingerprint: FINGERPRINT,
+    privateKey: await pem(),
+    region: "us-chicago-1",
+  });
+  assertEquals(fingerprintIn(await provider.getKeyId()), FINGERPRINT);
+  assertEquals(fingerprintIn("ST$abc.def.ghi"), undefined);
 });

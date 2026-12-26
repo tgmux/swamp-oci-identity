@@ -92,15 +92,18 @@ accepts identity changes.
   `groupIds` and `freeformTags` replace what is there.
 - `delete` needs `confirm`: the resource's name, or the key's fingerprint. A
   user is first taken out of its groups. A group with users is refused.
+- A deleted user or group keeps its `id` in the stored data, so that behaviors
+  wired to it can still run their own `delete`.
 - `sync` records `status: not_found` when there is no such resource, and `drift`
   otherwise. OCI's `NotAuthorizedOrNotFound` is an error, never absence.
 - `email` is optional. A tenancy with identity domains asks for one only while
   its domain setting `primaryEmailRequired` is on. An email must be unique in
   the tenancy.
 - OCI takes a few seconds to make new users, groups and policies known
-  everywhere. Calls that follow a creation wait up to about 15 seconds for it.
-  Access that was just granted can come and go for a few minutes, so test a new
-  key again before you distrust its policy.
+  everywhere. Calls that follow a creation wait up to about 15 seconds for it. A
+  new API key is refused (401) for some minutes, and access that was just
+  granted can come and go for as long, so test a new key again before you
+  distrust its policy.
 
 ## API keys
 
@@ -110,13 +113,42 @@ vault as `privateKey` of the `key` data, before the public key is registered;
 while the key is live. To let no private key pass through swamp, give
 `publicKey` instead.
 
-OCI allows three keys per user. To rotate one, make a second `api-key` behavior,
-move the clients over, then `delete` the first.
+OCI allows three keys per user, and a rotation needs room for one more.
+
+To rotate a key:
+
+1. Run `rotate`. It registers a new pair next to the old one, and waits until
+   OCI has accepted the new key for a minute on end. That takes several minutes,
+   10 at most. Then it puts the new pair in the `key` data, so whatever is wired
+   to that data uses it from then on. `status` names the old key as
+   `previousFingerprint`.
+2. Move the clients that hold a copy of the key (an OCI config file, say). Both
+   keys work. The key is tried in the home region only; others may lag behind.
+3. Run `retire` with the old fingerprint as `confirm`. It refuses while swamp
+   itself signs with the old key, or if the new one is not registered.
+
+OCI is slow to notice both ends of this. It can still refuse the new key now and
+then shortly after `rotate`, so let clients retry. And it went on accepting a
+removed key for up to 5 minutes in tests: after a leak, count on that delay for
+`retire` and `delete` alike.
+
+Until OCI has accepted the new key it is kept apart, as `next`, and the current
+one stays as it is. After an interrupted `rotate`, or one that gave up waiting,
+run it again: it goes on with the same pair. A given `publicKey` cannot be
+rotated: register the new one with a second `api-key` behavior, then `delete`
+the first.
 
 `delete` makes the key useless by removing it from the user, and removes swamp's
-record of it. The vault entry with the private key stays; find its name (ending
-in `create-key-key-privateKey`) with `swamp vault list-keys <vault>` and remove
-it with `swamp vault delete <vault> <key>`.
+record of it. It works before or after the user is deleted. A user counts as
+gone only if this behavior has known it and the tenancy's list of users lacks
+it, so the credentials need the right to list users.
+
+Neither `retire` nor `delete` removes private keys from the vault. The entries
+end in `create-key-key-privateKey`, `rotate-key-key-privateKey` and
+`rotate-key-next-privateKey`; list them with `swamp vault list-keys <vault>` and
+remove dead ones with `swamp vault delete <vault> <key>`. After a rotation the
+two `rotate` entries both hold the current key, and the data refers to
+`rotate-key-key-privateKey`: do not remove that one.
 
 ## Development
 

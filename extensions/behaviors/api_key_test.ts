@@ -11,6 +11,7 @@ import {
 } from "jsr:@std/assert@1.0.19";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { behavior, fingerprintOf } from "./api_key.ts";
+import { behavior as user } from "./user.ts";
 import {
   FakeApi,
   FakeOciError,
@@ -166,4 +167,200 @@ Deno.test("sync notices a key removed elsewhere; create then replaces it", async
   assert(again.state.fingerprint !== gone.state.fingerprint);
   api.failNext.set("listApiKeys", new FakeOciError(500, "InternalError"));
   await assertRejects(() => run(behavior, api, "sync", g, {}, store));
+});
+
+const live = (api: FakeApi, userId: string) =>
+  (api.keys.get(userId) ?? []).map((k) => k.fingerprint);
+const pubOf = (secret: Record<string, unknown>) =>
+  fingerprintOf(
+    createPublicKey(secret.privateKey as string)
+      .export({ type: "spki", format: "pem" }) as string,
+  );
+
+Deno.test("rotate then retire replaces the key, with both live in between", async () => {
+  const { api, g, store } = await setup();
+  const old = (await run(behavior, api, "create", g, {}, store)).state
+    .fingerprint as string;
+  const { state } = await run(behavior, api, "rotate", g, {}, store);
+  assert(state.fingerprint !== old);
+  assertEquals(state.previousFingerprint, old);
+  assertEquals(live(api, g.targetUserId), [old, state.fingerprint as string]);
+  assertEquals(pubOf(store.get("key")!), state.fingerprint);
+  assert(!store.has("next"));
+  // sync and create keep the old key in mind.
+  for (const m of ["sync", "create"]) {
+    const r = await run(behavior, api, m, g, {}, store);
+    assertEquals(r.state.previousFingerprint, old);
+  }
+  await assertRejects(
+    () => run(behavior, api, "rotate", g, {}, store),
+    Error,
+    "Run retire first",
+  );
+  await assertRejects(
+    () =>
+      run(behavior, api, "delete", g, { confirm: state.fingerprint }, store),
+    Error,
+    "Run retire first",
+  );
+  await assertRejects(
+    () =>
+      run(behavior, api, "retire", g, { confirm: state.fingerprint }, store),
+    Error,
+    "Not deleted",
+  );
+  const done = await run(behavior, api, "retire", g, { confirm: old }, store);
+  assertEquals(done.state.previousFingerprint, undefined);
+  assertEquals(done.state.fingerprint, state.fingerprint);
+  assertEquals(live(api, g.targetUserId), [state.fingerprint as string]);
+});
+
+Deno.test("a rotate whose upload failed leaves the current key alone and resumes", async () => {
+  for (const arrived of [false, true]) {
+    const { api, g, store } = await setup();
+    const old = (await run(behavior, api, "create", g, {}, store)).state
+      .fingerprint as string;
+    const upload = api.uploadApiKey.bind(api);
+    api.uploadApiKey = async (u, pem) => {
+      if (arrived) await upload(u, pem);
+      throw new Error("socket closed");
+    };
+    await assertRejects(
+      () => run(behavior, api, "rotate", g, {}, store),
+      Error,
+      "socket closed",
+    );
+    assertEquals(store.get("key")!.fingerprint, old);
+    assertEquals(store.get("status")!.fingerprint, old);
+    const next = store.get("next")!.fingerprint;
+    api.uploadApiKey = upload;
+    if (arrived) {
+      await assertRejects(
+        () => run(behavior, api, "delete", g, { confirm: old }, store),
+        Error,
+        "Run rotate again",
+      );
+    }
+    const { state } = await run(behavior, api, "rotate", g, {}, store);
+    assertEquals(state.fingerprint, next);
+    assertEquals(live(api, g.targetUserId), [old, next as string]);
+    assertEquals(pubOf(store.get("key")!), next);
+  }
+});
+
+Deno.test("rotate refuses without a live key, a free slot or its own pair", async () => {
+  const { api, g, store } = await setup();
+  await assertRejects(
+    () => run(behavior, api, "rotate", g, {}, store),
+    Error,
+    "Run create",
+  );
+  await run(behavior, api, "create", g, {}, store);
+  await api.uploadApiKey(g.targetUserId, newPublicKey());
+  await api.uploadApiKey(g.targetUserId, newPublicKey());
+  await assertRejects(
+    () => run(behavior, api, "rotate", g, {}, store),
+    Error,
+    "Delete one first",
+  );
+  assert(!store.has("next"));
+  await assertRejects(
+    () => run(behavior, api, "rotate", { ...g, publicKey: newPublicKey() }, {}),
+    Error,
+    "makes its own key pair",
+  );
+});
+
+Deno.test("retire keeps the old key while swamp signs with it or the new one is missing", async () => {
+  const { api, g, store } = await setup();
+  const old = (await run(behavior, api, "create", g, {}, store)).state
+    .fingerprint as string;
+  const { state } = await run(behavior, api, "rotate", g, {}, store);
+  await assertRejects(
+    () =>
+      run(behavior, api, "retire", g, { confirm: old }, store, {
+        signedWith: old,
+      }),
+    Error,
+    "signing its own calls",
+  );
+  await api.deleteApiKey(g.targetUserId, state.fingerprint as string);
+  await assertRejects(
+    () => run(behavior, api, "retire", g, { confirm: old }, store),
+    Error,
+    "left without one",
+  );
+  assertEquals(live(api, g.targetUserId), [old]);
+});
+
+Deno.test("a key can be deleted after its user, whose id stays on record", async () => {
+  const { api, store: users } = await setup();
+  const u = { userName: "gone", description: "d" };
+  const made = await run(user, api, "create", u, {}, users);
+  const g = { targetUserId: made.state.id as string };
+  const store: Store = new Map();
+  const { state } = await run(behavior, api, "create", g, {}, store);
+  await run(user, api, "delete", u, { confirm: "gone" }, users);
+  await run(user, api, "sync", u, {}, users);
+  assertEquals(users.get("user")!.status, "not_found");
+  assertEquals(users.get("user")!.id, g.targetUserId);
+
+  const seen = await run(behavior, api, "sync", g, {}, new Map(store));
+  assertEquals(seen.state.status, "not_found");
+  const r = await run(behavior, api, "delete", g, {
+    confirm: state.fingerprint,
+  }, store);
+  assertEquals(r.state.status, "deleted");
+  assert(!store.has("key"));
+});
+
+Deno.test("a denied key listing is never taken for a deleted user", async () => {
+  const denied = () => new FakeOciError(404, "NotAuthorizedOrNotFound");
+  const { api, g, store } = await setup();
+  const confirm = (await run(behavior, api, "create", g, {}, store)).state
+    .fingerprint;
+  const del = (c = {}) =>
+    run(behavior, api, "delete", g, { confirm }, store, c);
+  // The user is still listed.
+  api.failNext.set("listApiKeys", denied());
+  await assertRejects(() => del(), Error, "Listing the API keys");
+  // The user is not listed, but neither may users be listed.
+  api.users.clear();
+  api.failNext.set("listUserIds", denied());
+  await assertRejects(() => del(), Error, "Listing the API keys");
+  // Credentials of another tenancy, where the user never was.
+  await assertRejects(
+    () => del({ tenancyId: "ocid1.tenancy.oc1..other" }),
+    Error,
+    "Listing the API keys",
+  );
+  assert(store.has("key"));
+  assertEquals((await del()).state.status, "deleted");
+});
+
+Deno.test("rotate switches only once OCI has accepted the new key for good", async () => {
+  const { api, g, store } = await setup();
+  const old = (await run(behavior, api, "create", g, {}, store)).state
+    .fingerprint;
+  await assertRejects(
+    () =>
+      run(behavior, api, "rotate", g, {}, store, {
+        accepts: () => Promise.resolve(false),
+      }),
+    Error,
+    "run rotate again later",
+  );
+  assertEquals(store.get("key")!.fingerprint, old);
+  assertEquals(store.get("status")!.fingerprint, old);
+  // Accepted, forgotten, then accepted to stay.
+  const answers = [false, true, true, false, ...Array(7).fill(true)];
+  const { state } = await run(behavior, api, "rotate", g, {}, store, {
+    accepts: ({ privateKey }) => {
+      assertStringIncludes(privateKey, "BEGIN PRIVATE KEY");
+      return Promise.resolve(answers.shift()!);
+    },
+  });
+  assertEquals(answers, []);
+  assertEquals(state.previousFingerprint, old);
+  assertEquals(api.ops("uploadApiKey").length, 2);
 });

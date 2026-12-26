@@ -1,11 +1,11 @@
 manifestVersion: 1
 name: "@dodgy-cloud/oci-identity"
-version: "2026.12.25.1"
+version: "2026.12.26.1"
 description: |
   Manages OCI identity (IAM) with the official OCI SDK: groups, policies
   (statement-level drift), users (allowed credential types and group
-  membership) and API signing keys, whose private keys go straight to the
-  vault. Made for least-privilege service users. Finds the tenancy's home
+  membership) and API signing keys, with rotation, whose private keys go
+  straight to the vault. Made for least-privilege service users. Finds the tenancy's home
   region by itself. Authenticates with an API key, a session token, or an
   instance or resource principal.
 license: MIT

@@ -74,10 +74,14 @@ export interface IdentityApi {
   readonly region: string;
   /** Waits between attempts in {@link settled}; tests make them 0. */
   readonly settleDelaysMs?: number[];
+  /** Wait between tries of a new key in rotate; tests make it 0. */
+  readonly keyPollMs?: number;
   /** Release the client; the behaviors call it when a method ends. */
   close?(): void;
 
   findUser(tenancyId: string, name: string): Promise<User | null>;
+  /** The OCIDs of all the tenancy's live users. */
+  listUserIds(tenancyId: string): Promise<string[]>;
   getUser(userId: string): Promise<Tagged<User>>;
   createUser(details: CreateUserDetails): Promise<User>;
   updateUser(
@@ -494,6 +498,12 @@ export function sdkApi(
         await all((page) => client.listUsers({ compartmentId, name, page })),
         name,
       ),
+    listUserIds: async (compartmentId) =>
+      (await all((page) => client.listUsers({ compartmentId, page })))
+        .filter((u) =>
+          String(u.lifecycleState) !== "DELETED" &&
+          String(u.lifecycleState) !== "DELETING"
+        ).map((u) => u.id),
     getUser: (userId) =>
       run(async () => {
         const r = await client.getUser({ userId });
@@ -693,7 +703,10 @@ export function isNotFound(e: unknown): boolean {
   return statusOf(e) === 404 && codeOf(e) !== "NotAuthorizedOrNotFound";
 }
 
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function abortableSleep(
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     const t = setTimeout(() => {

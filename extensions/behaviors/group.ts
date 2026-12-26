@@ -15,6 +15,7 @@ import {
   DESCRIPTION,
   FREEFORM_TAGS,
   type Injected,
+  keepId,
   NAME,
   requireConfirm,
   sameTags,
@@ -41,7 +42,9 @@ const GlobalArgsSchema = z.object({
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
 const GroupStateSchema = z.object({
-  id: z.string().optional().describe("Group OCID, for policies and users."),
+  id: z.string().optional().describe(
+    "Group OCID, for policies and users. Kept once the group is gone, so that what refers to it can still be deleted.",
+  ),
   name: z.string(),
   tenancyId: z.string(),
   status: z.enum(["present", "not_found", "deleted"]),
@@ -125,15 +128,28 @@ async function write(
     status: state.status,
   });
   return {
-    dataHandles: [await context.writeResource("group", "group", state)],
+    dataHandles: [
+      await context.writeResource(
+        "group",
+        "group",
+        await keepId(context, "group", state),
+      ),
+    ],
   };
 }
 
 /** IAM group behavior. */
 export const behavior = {
   type: "@dodgy-cloud/oci-identity/group",
-  version: "2026.12.25.1",
+  version: "2026.12.26.1",
   globalArguments: GlobalArgsSchema,
+  upgrades: [
+    {
+      toVersion: "2026.12.26.1",
+      description: "No change to the global arguments",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   resources: {
     group: {
       description: "The group's live state and members",
@@ -270,7 +286,10 @@ export const behavior = {
             name: g.groupName,
           });
         }
-        return await write(context, await stateOf(g, conn, null, "deleted"));
+        return await write(context, {
+          ...await stateOf(g, conn, null, "deleted"),
+          id: live?.item.id,
+        });
       },
     },
     sync: {

@@ -15,6 +15,7 @@ import {
   DESCRIPTION,
   FREEFORM_TAGS,
   type Injected,
+  keepId,
   requireConfirm,
   sameTags,
 } from "./_lib/common.ts";
@@ -71,7 +72,9 @@ const GlobalArgsSchema = z.object({
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
 const UserStateSchema = z.object({
-  id: z.string().optional().describe("User OCID, for the api-key behavior."),
+  id: z.string().optional().describe(
+    "User OCID, for the api-key behavior. Kept once the user is gone, so that its api-key can still be deleted.",
+  ),
   name: z.string(),
   tenancyId: z.string(),
   status: z.enum(["present", "not_found", "deleted"]),
@@ -228,14 +231,29 @@ async function write(
     name: state.name,
     status: state.status,
   });
-  return { dataHandles: [await context.writeResource("user", "user", state)] };
+  return {
+    dataHandles: [
+      await context.writeResource(
+        "user",
+        "user",
+        await keepId(context, "user", state),
+      ),
+    ],
+  };
 }
 
 /** IAM user behavior. */
 export const behavior = {
   type: "@dodgy-cloud/oci-identity/user",
-  version: "2026.12.25.1",
+  version: "2026.12.26.1",
   globalArguments: GlobalArgsSchema,
+  upgrades: [
+    {
+      toVersion: "2026.12.26.1",
+      description: "No change to the global arguments",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   resources: {
     user: {
       description: "The user's live state, capabilities and groups",
@@ -367,9 +385,9 @@ export const behavior = {
               live,
               context.signal,
             );
-            // Leaving groups may change the user's ETag, so read it again.
-            const { etag } = await conn.api.getUser(live.item.id);
-            await conn.api.deleteUser(live.item.id, etag);
+            // Without its ETag: OCI passes that on to the user's API keys,
+            // where it does not match, and refuses the whole delete.
+            await conn.api.deleteUser(live.item.id);
           } catch (e) {
             if (!isNotFound(e)) {
               throw new Error(
@@ -382,7 +400,10 @@ export const behavior = {
             name: g.userName,
           });
         }
-        return await write(context, stateOf(g, conn, null, "deleted"));
+        return await write(context, {
+          ...stateOf(g, conn, null, "deleted"),
+          id: live?.item.id,
+        });
       },
     },
     sync: {

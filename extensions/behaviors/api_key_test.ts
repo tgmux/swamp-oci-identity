@@ -364,3 +364,37 @@ Deno.test("rotate switches only once OCI has accepted the new key for good", asy
   assertEquals(state.previousFingerprint, old);
   assertEquals(api.ops("uploadApiKey").length, 2);
 });
+
+Deno.test("a deleted key never comes back through a rotate that was cut off at its end", async () => {
+  const { api, g, store } = await setup();
+  await run(behavior, api, "create", g, {}, store);
+  // The last step, removing the staged pair, does not happen.
+  const remove = store.delete.bind(store);
+  store.delete = () => {
+    throw new Error("cut off");
+  };
+  await assertRejects(
+    () => run(behavior, api, "rotate", g, {}, store),
+    Error,
+    "cut off",
+  );
+  store.delete = remove;
+  const { previousFingerprint, fingerprint } = store.get("status")!;
+  assertEquals(store.get("next")!.fingerprint, fingerprint);
+  await run(
+    behavior,
+    api,
+    "retire",
+    g,
+    { confirm: previousFingerprint },
+    store,
+  );
+  await run(behavior, api, "delete", g, { confirm: fingerprint }, store);
+  assert(!store.has("next"));
+  await run(behavior, api, "create", g, {}, store);
+  const { state } = await run(behavior, api, "rotate", g, {}, store);
+  assert(state.fingerprint !== fingerprint);
+  assert(
+    !api.keys.get(g.targetUserId)!.some((k) => k.fingerprint === fingerprint),
+  );
+});

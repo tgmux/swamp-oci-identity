@@ -576,7 +576,9 @@ export const behavior = {
         const rest = keys.filter((k) => k.fingerprint !== own);
         // Before the status, so that a failure here can be run again.
         await context.deleteResource?.("key");
-        if (next) await context.deleteResource?.("next");
+        // Also one that a rotate cut off at its very end left behind: it holds
+        // the key deleted here, which a later rotate would register again.
+        await context.deleteResource?.("next");
         return {
           dataHandles: [
             await write(context, stateOf(g, conn, rest, "deleted", own)),

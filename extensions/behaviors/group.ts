@@ -120,6 +120,10 @@ async function write(
   context: Ctx<GlobalArgs>,
   state: z.infer<typeof GroupStateSchema>,
 ) {
+  context.logger?.info("Recorded group {name}: {status}", {
+    name: state.name,
+    status: state.status,
+  });
   return {
     dataHandles: [await context.writeResource("group", "group", state)],
   };

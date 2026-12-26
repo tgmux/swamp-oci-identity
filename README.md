@@ -113,6 +113,11 @@ while the key is live. To let no private key pass through swamp, give
 OCI allows three keys per user. To rotate one, make a second `api-key` behavior,
 move the clients over, then `delete` the first.
 
+`delete` makes the key useless by removing it from the user, and removes swamp's
+record of it. The vault entry with the private key stays; find its name (ending
+in `create-key-key-privateKey`) with `swamp vault list-keys <vault>` and remove
+it with `swamp vault delete <vault> <key>`.
+
 ## Development
 
 ```sh

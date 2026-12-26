@@ -184,9 +184,9 @@ function stateOf(
 }
 
 /**
- * Bring capabilities and groups to the desired state. Credential types and
- * groups the user should not have go first, so it never holds more than
- * both the old and the new settings allow.
+ * Bring capabilities and groups to the desired state. Groups are left first
+ * and joined last, so a run that stops halfway leaves too little access
+ * rather than too much.
  */
 async function applyAccess(
   g: GlobalArgs,
@@ -195,14 +195,6 @@ async function applyAccess(
   signal?: AbortSignal,
 ): Promise<void> {
   const id = live.item.id;
-  const caps = capabilityChanges(g, live.item);
-  if (Object.keys(caps).length) {
-    await settled(
-      conn.api,
-      () => conn.api.updateCapabilities(id, caps),
-      signal,
-    );
-  }
   const groups = groupChanges(g, live);
   for (const m of groups.remove) {
     try {
@@ -210,6 +202,14 @@ async function applyAccess(
     } catch (e) {
       if (!isNotFound(e)) throw e;
     }
+  }
+  const caps = capabilityChanges(g, live.item);
+  if (Object.keys(caps).length) {
+    await settled(
+      conn.api,
+      () => conn.api.updateCapabilities(id, caps),
+      signal,
+    );
   }
   for (const groupId of groups.add) {
     await settled(
@@ -224,6 +224,10 @@ async function write(
   context: Ctx<GlobalArgs>,
   state: z.infer<typeof UserStateSchema>,
 ) {
+  context.logger?.info("Recorded user {name}: {status}", {
+    name: state.name,
+    status: state.status,
+  });
   return { dataHandles: [await context.writeResource("user", "user", state)] };
 }
 

@@ -141,6 +141,10 @@ async function write(
   context: Ctx<GlobalArgs>,
   state: z.infer<typeof PolicyStateSchema>,
 ) {
+  context.logger?.info("Recorded policy {name}: {status}", {
+    name: state.name,
+    status: state.status,
+  });
   return {
     dataHandles: [await context.writeResource("policy", "policy", state)],
   };

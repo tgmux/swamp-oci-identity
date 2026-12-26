@@ -155,8 +155,13 @@ function stateOf(
   });
 }
 
-const write = (context: Ctx<GlobalArgs>, state: KeyState) =>
-  context.writeResource("status", "status", state);
+function write(context: Ctx<GlobalArgs>, state: KeyState) {
+  context.logger?.info("Recorded API key {fingerprint}: {status}", {
+    fingerprint: state.fingerprint ?? "(none)",
+    status: state.status,
+  });
+  return context.writeResource("status", "status", state);
+}
 
 /** IAM API key behavior. */
 export const behavior = {
@@ -262,7 +267,7 @@ export const behavior = {
     },
     delete: {
       description:
-        "Remove the key from the user, and the stored private key from swamp's data",
+        "Remove the key from the user, and its record from swamp's data. The dead private key stays in the vault until its entry is removed there",
       arguments: DeleteArgs,
       execute: async (
         args: z.infer<typeof DeleteArgs> & Injected,
@@ -294,12 +299,13 @@ export const behavior = {
         const rest = (await liveKeys(g, conn)).filter((k) =>
           k.fingerprint !== own
         );
-        const handle = await write(
-          context,
-          stateOf(g, conn, rest, "deleted", own),
-        );
+        // Before the status, so that a failure here can be run again.
         await context.deleteResource?.("key");
-        return { dataHandles: [handle] };
+        return {
+          dataHandles: [
+            await write(context, stateOf(g, conn, rest, "deleted", own)),
+          ],
+        };
       },
     },
     sync: {

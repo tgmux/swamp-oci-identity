@@ -74,6 +74,20 @@ Deno.test("user update leaves groups that are not desired, and only when groupId
   assertEquals(none.state.groupIds, []);
 });
 
+Deno.test("user update leaves old groups before it allows or joins anything", async () => {
+  const api = new FakeApi();
+  const [a, b] = [await groupId(api, "a"), await groupId(api, "b")];
+  await run(user, api, "create", { ...U([a]), capabilities: undefined });
+  api.calls.length = 0;
+  await run(user, api, "update", U([b]));
+  assertEquals(
+    api.calls.map((c) => c.op).filter((op) =>
+      ["removeMembership", "updateCapabilities", "addMembership"].includes(op)
+    ),
+    ["removeMembership", "updateCapabilities", "addMembership"],
+  );
+});
+
 Deno.test("user delete needs the name, and leaves groups first", async () => {
   const api = new FakeApi();
   const id = await groupId(api);

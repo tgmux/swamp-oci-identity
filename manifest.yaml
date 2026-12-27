@@ -1,8 +1,8 @@
 manifestVersion: 1
 name: "@dodgy-cloud/oci-identity"
-version: "2026.12.26.1"
+version: "2026.12.27.1"
 description: |
-  Manages OCI identity (IAM) with the official OCI SDK: groups, policies
+  Manages OCI identity (IAM) with the official OCI SDK: compartments, groups, policies
   (statement-level drift), users (allowed credential types and group
   membership) and API signing keys, with rotation, whose private keys go
   straight to the vault. Made for least-privilege service users. Finds the tenancy's home
@@ -17,6 +17,7 @@ labels:
   - identity
   - security
 behaviors:
+  - compartment.ts
   - user.ts
   - group.ts
   - policy.ts

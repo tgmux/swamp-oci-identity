@@ -225,6 +225,31 @@ Deno.test({
   },
 });
 
+Deno.test({
+  name: "a compartment's deletion is followed through its work request",
+  ...opts,
+  fn: async () => {
+    await withApi(
+      (n) =>
+        n === 1 ? json(202, {}, { "opc-work-request-id": "w1" }) : json(200, {
+          id: "w1",
+          status: "FAILED",
+          errors: [{ code: "x", message: "not empty" }],
+        }),
+      async (api, seen) => {
+        const work = await api.deleteCompartment("c1", "e1");
+        assertEquals(work, "w1");
+        assertEquals(seen[0].headers.get("if-match"), "e1");
+        assertEquals(await api.getWork(work), {
+          status: "FAILED",
+          errors: ["not empty"],
+        });
+        assertStringIncludes(seen[1].url, "/workRequests/w1");
+      },
+    );
+  },
+});
+
 Deno.test("the credential check wants a region with key arguments", async () => {
   const key = {
     tenancyId: "t",

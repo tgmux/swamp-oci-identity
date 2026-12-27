@@ -9,6 +9,7 @@ import type { Connection } from "./common.ts";
 import {
   type ApiKey,
   type Capabilities,
+  type Compartment,
   type Group,
   type IdentityApi,
   type Membership,
@@ -38,9 +39,16 @@ export class FakeApi implements IdentityApi {
   readonly region = "us-chicago-1";
   readonly settleDelaysMs = [0, 0, 0];
   readonly keyPollMs = 0;
+  readonly workPollMs = 0;
   readonly users = new Map<string, Stored<User>>();
   readonly groups = new Map<string, Stored<Group>>();
   readonly policies = new Map<string, Stored<Policy>>();
+  readonly compartments = new Map<string, Stored<Compartment>>();
+  /** Why the next compartment deletion fails, once it has been accepted. */
+  workErrors: string[] = [];
+  /** How many looks at a work request are answered with a 404 first. */
+  workLag = 0;
+  private work = new Map<string, { id: string; looks: number }>();
   readonly memberships = new Map<string, Membership>();
   readonly keys = new Map<string, ApiKey[]>();
   readonly calls: { op: string; args: unknown[] }[] = [];
@@ -76,7 +84,7 @@ export class FakeApi implements IdentityApi {
     }
     v.etag = `etag-${++this.n}`;
   }
-  private make<T extends { name: string }>(
+  private make<T extends { name: string; compartmentId: string }>(
     kind: string,
     map: Map<string, Stored<T>>,
     // deno-lint-ignore no-explicit-any
@@ -84,7 +92,7 @@ export class FakeApi implements IdentityApi {
   ): T {
     const id = `ocid1.${kind}.oc1..${++this.n}`;
     for (const v of map.values()) {
-      if (v.name === d.name) {
+      if (v.name === d.name && v.compartmentId === d.compartmentId) {
         throw new FakeOciError(409, `${kind}AlreadyExists`);
       }
     }
@@ -100,6 +108,66 @@ export class FakeApi implements IdentityApi {
     };
     map.set(id, item);
     return structuredClone(item);
+  }
+
+  // deno-lint-ignore require-await
+  async findCompartment(parentId: string, name: string) {
+    this.tick("findCompartment", parentId, name);
+    return pickByName(
+      [...this.compartments.values()].filter((c) =>
+        c.compartmentId === parentId
+      ),
+      name,
+    );
+  }
+  // deno-lint-ignore require-await
+  async getCompartment(id: string) {
+    this.tick("getCompartment", id);
+    const item = structuredClone(this.get(this.compartments, id));
+    return { item, etag: item.etag };
+  }
+  // deno-lint-ignore require-await
+  async createCompartment(
+    d: Parameters<IdentityApi["createCompartment"]>[0],
+  ) {
+    this.tick("createCompartment", d);
+    const c = this.make("compartment", this.compartments, d) as Compartment;
+    this.hidden.set(c.id, this.lag);
+    return c;
+  }
+  // deno-lint-ignore require-await
+  async updateCompartment(
+    id: string,
+    d: Partial<Compartment>,
+    ifMatch?: string,
+  ) {
+    this.tick("updateCompartment", id, d);
+    const c = this.get(this.compartments, id);
+    this.match(c, ifMatch);
+    Object.assign(c, d);
+  }
+  // deno-lint-ignore require-await
+  async deleteCompartment(id: string, ifMatch?: string) {
+    this.tick("deleteCompartment", id);
+    this.match(this.get(this.compartments, id), ifMatch);
+    const work = `work-${++this.n}`;
+    this.work.set(work, { id, looks: 0 });
+    return work;
+  }
+  // deno-lint-ignore require-await
+  async getWork(workId: string) {
+    this.tick("getWork", workId);
+    if (this.workLag-- > 0) {
+      throw new FakeOciError(404, "NotAuthorizedOrNotFound");
+    }
+    const w = this.work.get(workId)!;
+    if (w.looks++ === 0) return { status: "IN_PROGRESS", errors: [] };
+    if (this.workErrors.length) {
+      return { status: "FAILED", errors: this.workErrors };
+    }
+    (this.compartments.get(w.id) as { lifecycleState: string })
+      .lifecycleState = "DELETED";
+    return { status: "SUCCEEDED", errors: [] };
   }
 
   close() {

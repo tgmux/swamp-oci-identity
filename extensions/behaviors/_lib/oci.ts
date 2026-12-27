@@ -12,6 +12,7 @@ import * as identity from "npm:oci-identity@2.149.0";
 export type User = identity.models.User;
 export type Group = identity.models.Group;
 export type Policy = identity.models.Policy;
+export type Compartment = identity.models.Compartment;
 export type ApiKey = identity.models.ApiKey;
 export type Membership = identity.models.UserGroupMembership;
 export type CreateUserDetails = identity.models.CreateUserDetails;
@@ -20,6 +21,8 @@ export type CreateGroupDetails = identity.models.CreateGroupDetails;
 export type UpdateGroupDetails = identity.models.UpdateGroupDetails;
 export type CreatePolicyDetails = identity.models.CreatePolicyDetails;
 export type UpdatePolicyDetails = identity.models.UpdatePolicyDetails;
+export type CreateCompartmentDetails = identity.models.CreateCompartmentDetails;
+export type UpdateCompartmentDetails = identity.models.UpdateCompartmentDetails;
 
 /** The credential types a user may be allowed to have. */
 export const CAPABILITIES = [
@@ -74,6 +77,8 @@ export interface IdentityApi {
   readonly region: string;
   /** Waits between attempts in {@link settled}; tests make them 0. */
   readonly settleDelaysMs?: number[];
+  /** Wait between looks at a compartment's deletion; tests make it 0. */
+  readonly workPollMs?: number;
   /** Wait between tries of a new key in rotate; tests make it 0. */
   readonly keyPollMs?: number;
   /** Release the client; the behaviors call it when a method ends. */
@@ -118,6 +123,19 @@ export interface IdentityApi {
     ifMatch?: string,
   ): Promise<void>;
   deletePolicy(policyId: string, ifMatch?: string): Promise<void>;
+
+  /** The live compartment of that name directly below `parentId`. */
+  findCompartment(parentId: string, name: string): Promise<Compartment | null>;
+  getCompartment(compartmentId: string): Promise<Tagged<Compartment>>;
+  createCompartment(details: CreateCompartmentDetails): Promise<Compartment>;
+  updateCompartment(
+    compartmentId: string,
+    details: UpdateCompartmentDetails,
+    ifMatch?: string,
+  ): Promise<void>;
+  /** Ask for the deletion; the work request it runs as tells the outcome. */
+  deleteCompartment(compartmentId: string, ifMatch?: string): Promise<string>;
+  getWork(workRequestId: string): Promise<{ status: string; errors: string[] }>;
 
   listApiKeys(userId: string): Promise<ApiKey[]>;
   uploadApiKey(userId: string, publicKeyPem: string): Promise<ApiKey>;
@@ -613,6 +631,48 @@ export function sdkApi(
     deletePolicy: (policyId, ifMatch) =>
       run(async () => {
         await client.deletePolicy({ policyId, ifMatch, ...once() });
+      }),
+
+    findCompartment: async (compartmentId, name) =>
+      pickByName(
+        await all((page) =>
+          client.listCompartments({ compartmentId, name, page })
+        ),
+        name,
+      ),
+    getCompartment: (compartmentId) =>
+      run(async () => {
+        const r = await client.getCompartment({ compartmentId });
+        return { item: r.compartment, etag: r.etag };
+      }),
+    createCompartment: (createCompartmentDetails) =>
+      run(async () =>
+        (await client.createCompartment({
+          createCompartmentDetails,
+          ...once(),
+        })).compartment
+      ),
+    updateCompartment: (compartmentId, updateCompartmentDetails, ifMatch) =>
+      run(async () => {
+        await client.updateCompartment({
+          compartmentId,
+          updateCompartmentDetails,
+          ifMatch,
+          ...once(),
+        });
+      }),
+    deleteCompartment: (compartmentId, ifMatch) =>
+      run(async () =>
+        (await client.deleteCompartment({ compartmentId, ifMatch, ...once() }))
+          .opcWorkRequestId
+      ),
+    getWork: (workRequestId) =>
+      run(async () => {
+        const { workRequest } = await client.getWorkRequest({ workRequestId });
+        return {
+          status: String(workRequest.status),
+          errors: (workRequest.errors ?? []).map((e) => e.message),
+        };
       }),
 
     listApiKeys: (userId) =>

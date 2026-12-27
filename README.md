@@ -3,16 +3,17 @@
 Swamp behaviors for Oracle Cloud Infrastructure (OCI) identity, built for
 service users that may do one thing only.
 
-| Type                                | What it manages                                                          |
-| ----------------------------------- | ------------------------------------------------------------------------ |
-| `@dodgy-cloud/oci-identity/group`   | A group, and a record of its members                                     |
-| `@dodgy-cloud/oci-identity/policy`  | A policy: its statements, with the added and missing ones named on drift |
-| `@dodgy-cloud/oci-identity/user`    | A user, which credential types it may have, and the groups it is in      |
-| `@dodgy-cloud/oci-identity/api-key` | An API signing key of a user; the private key is kept in the vault       |
+| Type                                    | What it manages                                                          |
+| --------------------------------------- | ------------------------------------------------------------------------ |
+| `@dodgy-cloud/oci-identity/compartment` | A compartment, at the tenancy root or inside another one                 |
+| `@dodgy-cloud/oci-identity/group`       | A group, and a record of its members                                     |
+| `@dodgy-cloud/oci-identity/policy`      | A policy: its statements, with the added and missing ones named on drift |
+| `@dodgy-cloud/oci-identity/user`        | A user, which credential types it may have, and the groups it is in      |
+| `@dodgy-cloud/oci-identity/api-key`     | An API signing key of a user; the private key is kept in the vault       |
 
-Compartments, dynamic groups, other credential types and the features of
-identity domains (apps, sign-on policies, federation) are not covered yet. In a
-tenancy with identity domains, users and groups are those of the Default domain.
+Dynamic groups, other credential types and the features of identity domains
+(apps, sign-on policies, federation) are not covered yet. In a tenancy with
+identity domains, users and groups are those of the Default domain.
 
 ## Example: a user for one bucket
 
@@ -67,6 +68,22 @@ Run `create` on each, in that order. The permission list leaves out
 `OBJECT_VERSION_DELETE`: with versioning on, whoever steals the key can hide or
 overwrite objects, but the old versions stay.
 
+## Example: a compartment inside another
+
+```yaml
+# compartment: prod-shop
+globalArguments:
+  compartmentName: shop
+  parentId: ocid1.compartment.oc1..aaaa
+  description: Production resources of the shop
+```
+
+Wire what goes in it with
+`${{ data.latest("prod-shop", "compartment").attributes.id }}`. Moving a
+compartment to another parent is not supported. `delete` asks OCI to delete it
+and waits for the outcome, up to 10 minutes; OCI refuses while anything is left
+in it, and goes on listing a deleted compartment long after.
+
 ## Authentication
 
 Every type takes the same credential arguments:
@@ -80,8 +97,8 @@ Every type takes the same credential arguments:
 | `homeRegion`                                                        | The tenancy's home region; skips the lookup                                                                                                  |
 
 These are the credentials that make the calls, so they need the right to manage
-users, groups or policies. All calls go to the home region, the only one that
-accepts identity changes.
+compartments, users, groups or policies. All calls go to the home region, the
+only one that accepts identity changes.
 
 ## How the methods behave
 
@@ -92,8 +109,8 @@ accepts identity changes.
   `groupIds` and `freeformTags` replace what is there.
 - `delete` needs `confirm`: the resource's name, or the key's fingerprint. A
   user is first taken out of its groups. A group with users is refused.
-- A deleted user or group keeps its `id` in the stored data, so that behaviors
-  wired to it can still run their own `delete`.
+- A deleted compartment, user or group keeps its `id` in the stored data, so
+  that behaviors wired to it can still run their own `delete`.
 - `sync` records `status: not_found` when there is no such resource, and `drift`
   otherwise. OCI's `NotAuthorizedOrNotFound` is an error, never absence.
 - `email` is optional. A tenancy with identity domains asks for one only while
